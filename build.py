@@ -302,6 +302,17 @@ def jaar_eerder(k):
 R["griep_lab_vj"], R["riool_vj"] = jaar_eerder("griep_lab"), jaar_eerder("riool")
 
 
+def weekgemiddelde(dag, min_dagen=4):
+    """daggegevens naar het gemiddelde per week (maandag), alleen weken met genoeg dagen"""
+    per = defaultdict(list)
+    for d, v in dag.items():
+        per[d - dt.timedelta(days=d.weekday())].append(v)
+    return {d: sum(v) / len(v) for d, v in per.items() if len(v) >= min_dagen}
+
+
+R["riool_week"] = reeks(weekgemiddelde(riool), lambda v: v)
+
+
 def stand(k):
     """laatste waarde, de waarde precies 7 dagen eerder en de datum"""
     r = R[k]
@@ -331,6 +342,13 @@ def zelfde_moment_vorig_seizoen(k):
         if seizoen_van(d) == sz - 1 and seizoen_index(d) == idx:
             return v
     return None
+
+
+def zelfde_moment_jaren_terug(k, n):
+    """waarde op hetzelfde punt in het seizoen, n seizoenen terug"""
+    s0 = stand(k)
+    idx, sz = seizoen_index(s0["d"]), seizoen_van(s0["d"])
+    return next((v for d, v in R[k] if seizoen_van(dt.date.fromisoformat(d)) == sz - n and seizoen_index(dt.date.fromisoformat(d)) == idx), None)
 
 
 def seizoenpiek(k, sz):
@@ -741,6 +759,28 @@ griep_zin = drie_zin("griep", "griep")
 rsv_zin = drie_zin("rsv", "RSV")
 covid_zin = (f"Op {datum_nl(RI['d'])} zaten er gemiddeld <b>{f0(RI['v'])} biljoen</b> coronavirusdeeltjes in het rioolwater per 100.000 inwoners ({verschil_pct(RI['v'], RI['vorig']).replace('de week ervoor', 'een week eerder')}). "
              f"Bij huisartsen testte gemiddeld over de laatste drie weken {f1(drie('covid')[0])}% van de monsters positief op covid.")
+
+
+def keer(nu, toen):
+    r = nu / toen
+    if r >= 2:
+        return f"{f1(r)} keer zo veel"
+    if r >= 1.1:
+        return f"{f0((r - 1) * 100)}% meer"
+    if r > 0.9:
+        return "ongeveer evenveel"
+    return f"{f0((1 - r) * 100)}% minder"
+
+
+def riool_jaren_zin():
+    w = stand("riool_week")
+    terug = [(n, zelfde_moment_jaren_terug("riool_week", n)) for n in (1, 2)]
+    delen = [f"{keer(w['v'], v)} als op hetzelfde moment {'vorig jaar' if n == 1 else 'twee jaar geleden'} ({f0(v)} biljoen)" for n, v in terug if v]
+    return (f"In {wk_nl(w['d'])} zaten er gemiddeld <b>{f0(w['v'])} biljoen</b> coronavirusdeeltjes per 100.000 inwoners in het rioolwater"
+            + (": " + " en ".join(delen) + "." if delen else ".")
+            + " Covid kent geen vast winterseizoen; golven komen ook in de zomer. Eén week vergelijken met dezelfde week in een ander jaar zegt daarom weinig over hoe het verder gaat.")
+
+
 radar_zin = f"In {wk_nl(RA['d'])} meldde <b>{f1(RA['v'])}%</b> van de deelnemers aan Infectieradar klachten van een luchtweginfectie ({verschil_pp(RA['v'], RA['vorig'])})."
 
 # ---------------------------------------------------------------- inzicht: fase, seizoenspositie, buurlanden, historie
@@ -1187,6 +1227,10 @@ inhoud = f"""<header><h1>Corona in Nederland: hoeveel covid is er nu?</h1>
 {kaart_blok("covid-kaart")}
 {prov_tabel}
 </section>
+<section id="jaren"><h2><small>Vergelijken</small>Hoe staat corona ervoor ten opzichte van eerdere jaren?</h2>
+<p>{riool_jaren_zin()}</p>
+{grafiek("covid-seizoen", "Covid in het rioolwater: dit jaar naast eerdere jaren", "Gemiddeld aantal virusdeeltjes per 100.000 inwoners per week, in biljoenen (10¹²). Elke lijn loopt van begin oktober tot eind september, net als bij griep en RSV.", BRON_RIOOL, seizoen_leg(KLEUR['covid']))}
+</section>
 {grafiek("covid-riool-jaar", "Coronavirus in het rioolwater, laatste twee jaar", "Gemiddeld aantal virusdeeltjes per 100.000 inwoners, in biljoenen (10¹²), per dag zoals het RIVM het berekent. Sinds juli 2025 meet het RIVM één keer per week bij ongeveer 40% van de rioolwaterzuiveringen.", BRON_RIOOL, [("Rioolwater", KLEUR['covid'])])}
 {grafiek("covid-riool", "Coronavirus in het rioolwater sinds 2020", "Dezelfde reeks vanaf het begin van de metingen in september 2020.", BRON_RIOOL, [("Rioolwater", KLEUR['covid'])])}
 {grafiek("covid-pos", "Aandeel positieve coronamonsters bij huisartsen", "Percentage van de monsters uit de huisartsenpeilstations dat positief testte op SARS-CoV-2. De dikke lijn is het gemiddelde over drie weken, de dunne lijn het weekcijfer.", BRON_PEIL, [("Gemiddelde over 3 weken", KLEUR['covid']), ("Per week (dun)", KLEUR['grijs'])])}
@@ -1200,7 +1244,7 @@ inhoud = f"""<header><h1>Corona in Nederland: hoeveel covid is er nu?</h1>
 <p class="uitleg">Ziekenhuis- en IC-opnames publiceert het RIVM sinds april 2024 niet meer als open data; die staan hier daarom niet.</p></section>"""
 schrijf("/covid/", f"Corona in Nederland nu – rioolwater en tests {wk_nl(C['d'])}",
         f"Hoeveel corona is er nu? Rioolwater: {f0(RI['v'])} biljoen virusdeeltjes per 100.000 inwoners op {datum_nl(RI['d'])}. Plus positieve tests bij huisartsen, Infectieradar en laboratoria.",
-        inhoud, {"covid-riool-jaar": lijn_cfg([("Rioolwater", "riool", KLEUR["covid"])], "dec", vanaf=TWEE_JAAR),
+        inhoud, {"covid-seizoen": seizoen_cfg("riool_week", KLEUR["covid"], "dec", 5), "covid-riool-jaar": lijn_cfg([("Rioolwater", "riool", KLEUR["covid"])], "dec", vanaf=TWEE_JAAR),
                  "covid-riool": lijn_cfg([("Rioolwater", "riool", KLEUR["covid"])], "dec"),
                  "covid-pos": lijn_cfg([("Covid (3 weken)", "covid_pos3", KLEUR["covid"]), ("Covid per week", "covid_pos", KLEUR["covid"], "dun")], PCT),
                  "covid-radar": lijn_cfg([("Positieve test", "radar_covid", KLEUR["covid"])], PCT),
