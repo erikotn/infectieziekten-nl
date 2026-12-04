@@ -1,9 +1,9 @@
 {
- "week": "2026-W47",
- "griepweek": "2026-W47",
+ "week": "2026-W48",
+ "griepweek": "2026-W48",
  "fases": {
   "griep": "Stijgend",
   "covid": "Hoog en stijgend",
-  "rsv": "Stabiel"
+  "rsv": "Stijgend"
  }
 }

@@ -249,9 +249,9 @@
    "eens": "3 van de 4 signalen stijgen"
   },
   "rsv": {
-   "fase": "Stabiel",
-   "cls": "flat",
-   "eens": "signalen wijzen niet één kant op (0 omhoog, 0 omlaag)"
+   "fase": "Stijgend",
+   "cls": "up",
+   "eens": "2 van de 2 signalen stijgen"
   }
  }
 }
