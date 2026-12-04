@@ -1,6 +1,6 @@
 """Haalt de ruwe bronbestanden op in bron/. Stopt met een fout als een bron niet te bereiken is,
 zodat de vorige versie van de site online blijft."""
-import datetime as dt, pathlib, sys, urllib.request
+import datetime as dt, pathlib, sys, time, urllib.request
 
 BRON = pathlib.Path("bron")
 BRON.mkdir(exist_ok=True)
@@ -19,16 +19,22 @@ BESTANDEN = {
 }
 fout = False
 for naam, url in BESTANDEN.items():
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (infectieziekten-dashboard)"})
-        data = urllib.request.urlopen(req, timeout=120).read()
-        if len(data) < 1000:
-            raise ValueError(f"verdacht klein ({len(data)} bytes)")
-        (BRON / naam).write_bytes(data)
-        print(f"opgehaald: {naam} ({len(data):,} bytes)")
-    except Exception as e:
-        print(f"FOUT bij {naam}: {e}", file=sys.stderr)
-        fout = True
+    for poging in range(3):   # een bron hapert soms even; dan wachten en opnieuw proberen
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (infectieziekten-dashboard)"})
+            data = urllib.request.urlopen(req, timeout=120).read()
+            if len(data) < 1000:
+                raise ValueError(f"verdacht klein ({len(data)} bytes)")
+            (BRON / naam).write_bytes(data)
+            print(f"opgehaald: {naam} ({len(data):,} bytes)")
+            break
+        except Exception as e:
+            if poging < 2:
+                print(f"hapering bij {naam}: {e}, opnieuw over {60 * (poging + 1)} s", file=sys.stderr)
+                time.sleep(60 * (poging + 1))
+            else:
+                print(f"FOUT bij {naam}: {e}", file=sys.stderr)
+                fout = True
 
 # Nivel: cijfers per GGD-regio, elke woensdag voor de week ervoor. Bestandsnaam bevat het weeknummer,
 # dus de nieuwste van de afgelopen weken proberen. Optioneel: zonder dit bestand bouwt de site zonder ARI-kaart.
