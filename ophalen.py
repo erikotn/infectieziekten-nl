@@ -1,6 +1,6 @@
 """Haalt de ruwe bronbestanden op in bron/. Stopt met een fout als een bron niet te bereiken is,
 zodat de vorige versie van de site online blijft."""
-import datetime as dt, pathlib, sys, time, urllib.request
+import datetime as dt, pathlib, shutil, sys, time, urllib.request
 
 BRON = pathlib.Path("bron")
 BRON.mkdir(exist_ok=True)
@@ -17,6 +17,8 @@ BESTANDEN = {
     "rwzi_locaties.csv": "https://geo.rijkswaterstaat.nl/services/ogc/gdr/richtlijn_stedelijkafvalwater/ows?service=WFS&version=2.0.0&request=GetFeature&typeName=rsa_rwzi&outputFormat=csv",
     "meldingen.html": "https://www.rivm.nl/meldingsplicht-infectieziekten/overzicht-meldingen",
 }
+# bronnen die zelden veranderen: bij een storing de kopie in data/ gebruiken in plaats van de run te laten falen
+RESERVE = {"rwzi_locaties.csv": pathlib.Path("data/rwzi_locaties.csv")}
 fout = False
 for naam, url in BESTANDEN.items():
     for poging in range(3):   # een bron hapert soms even; dan wachten en opnieuw proberen
@@ -32,6 +34,9 @@ for naam, url in BESTANDEN.items():
             if poging < 2:
                 print(f"hapering bij {naam}: {e}, opnieuw over {60 * (poging + 1)} s", file=sys.stderr)
                 time.sleep(60 * (poging + 1))
+            elif naam in RESERVE:
+                shutil.copy(RESERVE[naam], BRON / naam)
+                print(f"let op: {naam} niet bereikbaar ({e}); reservekopie uit {RESERVE[naam]} gebruikt", file=sys.stderr)
             else:
                 print(f"FOUT bij {naam}: {e}", file=sys.stderr)
                 fout = True
