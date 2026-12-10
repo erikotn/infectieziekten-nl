@@ -19,6 +19,11 @@ BESTANDEN = {
 }
 # bronnen die zelden veranderen: bij een storing de kopie in data/ gebruiken in plaats van de run te laten falen
 RESERVE = {"rwzi_locaties.csv": pathlib.Path("data/rwzi_locaties.csv")}
+# Het RIVM meet sinds 1 januari 2027 geen corona meer in het rioolwater. Daarna is de landelijke reeks een archief
+# (kopie in data/, die de workflow bijhoudt) en is het bestand per zuivering niet meer nodig.
+if dt.date.today() >= dt.date(2027, 1, 1):
+    RESERVE["riool.csv"] = pathlib.Path("data/riool.csv")
+    del BESTANDEN["riool_rwzi.csv"]
 fout = False
 for naam, url in BESTANDEN.items():
     for poging in range(3):   # een bron hapert soms even; dan wachten en opnieuw proberen

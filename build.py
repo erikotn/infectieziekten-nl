@@ -8,6 +8,9 @@ SITE = pathlib.Path("site")
 BASIS = os.environ.get("BASIS", "https://infectieziekten-nl.pages.dev").rstrip("/")
 NAAM = "Infectieziekten in Nederland"
 VANDAAG = dt.date.today()
+# Het RIVM meet sinds 1 januari 2027 geen corona meer in het rioolwater. Vanaf dan volgt covid de huisarts- en labcijfers
+# en staat het rioolwater alleen nog als archief op de covidpagina. RIOOL_GESTOPT=1 zet dat eerder aan (om te testen).
+GESTOPT = VANDAAG >= dt.date(2027, 1, 1) or os.environ.get("RIOOL_GESTOPT") == "1"
 MAAND = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"]
 
 
@@ -196,12 +199,12 @@ def provincie_van(lon, lat):
 
 per_rwzi = defaultdict(list)
 namen = {}
-for r in rivm("riool_rwzi.csv"):
+for r in ([] if GESTOPT else rivm("riool_rwzi.csv")):
     v = num(r["RNA_flow_per_100000"])
     if v is not None:
         per_rwzi[r["RWZI_AWZI_code"]].append((dt.date.fromisoformat(r["Date_measurement"]), v / 1e12))
         namen[r["RWZI_AWZI_code"]] = r["RWZI_AWZI_name"]
-riool_eind = max(d for m in per_rwzi.values() for d, _ in m)
+riool_eind = max((d for m in per_rwzi.values() for d, _ in m), default=max(riool))
 n_gemeten = sum(1 for m in per_rwzi.values() if any((riool_eind - d).days < 28 for d, _ in m))
 zuiveringen = []
 for code, metingen in per_rwzi.items():
@@ -229,14 +232,14 @@ def laatste(reeks):
 
 
 for naam, reeks, max_oud in [("peilstations (ECDC)", sentinel, 35), ("laboratoria (ECDC)", lab, 35), ("huisartsen (ECDC)", huisarts, 35),
-                             ("Infectieradar klachten", radar, 21), ("Infectieradar covidtests", radar_covid, 21), ("rioolwater", riool, 21)]:
+                             ("Infectieradar klachten", radar, 21), ("Infectieradar covidtests", radar_covid, 21)] + ([] if GESTOPT else [("rioolwater", riool, 21)]):
     if len(reeks) < 100:  # rioolwater: dagen, de rest: weken
         fout(f"{naam}: maar {len(reeks)} weken")
     if (VANDAAG - laatste(reeks)).days > max_oud:
         fout(f"{naam}: laatste week {laatste(reeks)} is ouder dan {max_oud} dagen")
-if len(zuiveringen) < 110:
+if not GESTOPT and len(zuiveringen) < 110:
     fout(f"rioolwaterkaart: maar {len(zuiveringen)} zuiveringen met metingen in de laatste vier weken")
-if (VANDAAG - riool_eind).days > 21:
+if not GESTOPT and (VANDAAG - riool_eind).days > 21:
     fout(f"rioolwater per zuivering: laatste meting {riool_eind} is te oud")
 if len(ziekten) < 50 or not jaren or len(jaren) < 5:
     fout(f"meldingstabel: {len(ziekten)} ziekten, jaren {jaren}")
@@ -299,7 +302,7 @@ def jaar_eerder(k):
     return [[(dt.date.fromisoformat(d) + dt.timedelta(days=364)).isoformat(), v] for d, v in R[k]]
 
 
-R["griep_lab_vj"], R["riool_vj"] = jaar_eerder("griep_lab"), jaar_eerder("riool")
+R["griep_lab_vj"], R["riool_vj"], R["covid_lab_vj"] = jaar_eerder("griep_lab"), jaar_eerder("riool"), jaar_eerder("covid_lab")
 
 
 def weekgemiddelde(dag, min_dagen=4):
@@ -757,28 +760,43 @@ def drie_zin(k, ziekte):
 
 griep_zin = drie_zin("griep", "griep")
 rsv_zin = drie_zin("rsv", "RSV")
-covid_zin = (f"Op {datum_nl(RI['d'])} zaten er gemiddeld <b>{f0(RI['v'])} biljoen</b> coronavirusdeeltjes in het rioolwater per 100.000 inwoners ({verschil_pct(RI['v'], RI['vorig']).replace('de week ervoor', 'een week eerder')}). "
+covid_zin = (drie_zin("covid", "covid") if GESTOPT else f"Op {datum_nl(RI['d'])} zaten er gemiddeld <b>{f0(RI['v'])} biljoen</b> coronavirusdeeltjes in het rioolwater per 100.000 inwoners ({verschil_pct(RI['v'], RI['vorig']).replace('de week ervoor', 'een week eerder')}). "
              f"Bij huisartsen testte gemiddeld over de laatste drie weken {f1(drie('covid')[0])}% van de monsters positief op covid.")
 
 
 def keer(nu, toen):
     r = nu / toen
     if r >= 2:
-        return f"{f1(r)} keer zo veel"
+        return f"{f1(r)} keer zo veel als"
     if r >= 1.1:
-        return f"{f0((r - 1) * 100)}% meer"
+        return f"{f0((r - 1) * 100)}% meer dan"
     if r > 0.9:
-        return "ongeveer evenveel"
-    return f"{f0((1 - r) * 100)}% minder"
+        return "ongeveer evenveel als"
+    return f"{f0((1 - r) * 100)}% minder dan"
 
 
 def riool_jaren_zin():
-    w = stand("riool_week")
-    terug = [(n, zelfde_moment_jaren_terug("riool_week", n)) for n in (1, 2)]
-    delen = [f"{keer(w['v'], v)} als op hetzelfde moment {'vorig jaar' if n == 1 else 'twee jaar geleden'} ({f0(v)} biljoen)" for n, v in terug if v]
-    return (f"In {wk_nl(w['d'])} zaten er gemiddeld <b>{f0(w['v'])} biljoen</b> coronavirusdeeltjes per 100.000 inwoners in het rioolwater"
+    k = "covid_pos3" if GESTOPT else "riool_week"
+    fm = (lambda v: f1(v) + "%") if GESTOPT else (lambda v: f0(v) + " biljoen")
+    w = stand(k)
+    terug = [(n, zelfde_moment_jaren_terug(k, n)) for n in (1, 2)]
+    delen = [f"{keer(w['v'], v)} op hetzelfde moment {'vorig jaar' if n == 1 else 'twee jaar geleden'} ({fm(v)})" for n, v in terug if v]
+    return ((f"Gemiddeld over de drie weken tot en met {wk_nl(w['d'])} testte <b>{fm(w['v'])}</b> van de monsters bij huisartsen positief op covid" if GESTOPT else
+             f"In {wk_nl(w['d'])} zaten er gemiddeld <b>{fm(w['v'])}</b> coronavirusdeeltjes per 100.000 inwoners in het rioolwater")
             + (": " + " en ".join(delen) + "." if delen else ".")
             + " Covid kent geen vast winterseizoen; golven komen ook in de zomer. Eén week vergelijken met dezelfde week in een ander jaar zegt daarom weinig over hoe het verder gaat.")
+
+
+STOP_URL = "https://www.rivm.nl/rioolwateronderzoek/actualiteiten-over-rioolwateronderzoek#stoppen-rioolwateronderzoek-covid19"
+STOP_ZIN = (f'<p class="uitleg">Het RIVM meet sinds 1 januari 2027 geen corona meer in het rioolwater (<a href="{STOP_URL}">aankondiging</a>). '
+            'Covid volgen we nu met huisartsmonsters, labuitslagen en Infectieradar. De rioolwatermetingen van 2020 tot en met 2026 staan als archief op <a href="/covid/#archief">de covidpagina</a>.</p>')
+
+
+def riool_archief():
+    return f"""<section id="archief"><h2><small>Archief</small>Rioolwater, 2020 tot en met 2026</h2>
+<p>Van september 2020 tot eind 2026 mat het RIVM hoeveel coronavirus er in het rioolwater zat. Sinds 1 januari 2027 doet het dat niet meer: de meeste mensen worden niet meer ernstig ziek van corona, en huisartsmonsters, labuitslagen en Infectieradar geven volgens het RIVM genoeg zicht op het virus (<a href="{STOP_URL}">aankondiging van het RIVM</a>). De laatste meting is van {datum_nl(RI['d'])}.</p>
+{grafiek("covid-riool", "Coronavirus in het rioolwater, 2020 tot en met 2026", "Gemiddeld aantal virusdeeltjes per 100.000 inwoners, in biljoenen (10¹²), per dag zoals het RIVM het berekende. Vanaf juli 2025 mat het RIVM één keer per week bij ongeveer 40% van de rioolwaterzuiveringen.", BRON_RIOOL, [("Rioolwater", KLEUR['covid'])])}
+</section>"""
 
 
 radar_zin = f"In {wk_nl(RA['d'])} meldde <b>{f1(RA['v'])}%</b> van de deelnemers aan Infectieradar klachten van een luchtweginfectie ({verschil_pp(RA['v'], RA['vorig'])})."
@@ -845,10 +863,10 @@ def niveau(k, cutoff=None, seizoensgebonden=False):
 
 SIGNALEN = {
     "griep": [("Labuitslagen", "griep_lab", "week"), ("Huisartsmonsters", "griep_pos3", "glad")],
-    "covid": [("Rioolwater", "riool", "dag"), ("Labuitslagen", "covid_lab", "week"), ("Huisartsmonsters", "covid_pos3", "glad"), ("Infectieradar-tests", "radar_covid", "pctweek")],
+    "covid": ([] if GESTOPT else [("Rioolwater", "riool", "dag")]) + [("Labuitslagen", "covid_lab", "week"), ("Huisartsmonsters", "covid_pos3", "glad"), ("Infectieradar-tests", "radar_covid", "pctweek")],
     "rsv": [("Labuitslagen", "rsv_lab", "week"), ("Huisartsmonsters", "rsv_pos3", "glad")],
 }
-NIVEAU_REEKS = {"griep": "griep_pos3", "covid": "riool", "rsv": "rsv_pos3"}
+NIVEAU_REEKS = {"griep": "griep_pos3", "covid": "covid_pos3" if GESTOPT else "riool", "rsv": "rsv_pos3"}
 ZNAAM = {"griep": "Griep", "covid": "Covid", "rsv": "RSV"}
 
 
@@ -885,7 +903,7 @@ def signalen_blok(fz):
                     f'<span class="meta">({waarde_tekst(s)})</span></li>' for s in fz["signalen"])
     return f"""<div class="card signalen"><h3>{ZNAAM[fz['ziekte']]} nu: {fase_pill(fz)}</h3>
 <ul>{rijen}</ul>
-<p class="uitleg">Elk signaal vergelijkt de laatste drie weken met de drie weken daarvoor: meer dan 15% erbij telt als stijgen, meer dan 13% eraf als dalen, mits het verschil ook in absolute zin iets voorstelt. Het niveau ({fz['niveau']}) {"zet de huidige stand af tegen de gemiddelde piek van eerdere seizoenen" if fz['ziekte'] in ("griep", "rsv") else "vergelijkt de huidige stand met alle metingen sinds 2020"}. <a href="/over/#fase">Hoe het oordeel tot stand komt</a>.</p></div>"""
+<p class="uitleg">Elk signaal vergelijkt de laatste drie weken met de drie weken daarvoor: meer dan 15% erbij telt als stijgen, meer dan 13% eraf als dalen, mits het verschil ook in absolute zin iets voorstelt. Het niveau ({fz['niveau']}) {"zet de huidige stand af tegen de gemiddelde piek van eerdere seizoenen" if fz['ziekte'] in ("griep", "rsv") else "vergelijkt de huidige stand bij de huisarts met alle weken sinds 2020" if GESTOPT else "vergelijkt de huidige stand met alle metingen sinds 2020"}. <a href="/over/#fase">Hoe het oordeel tot stand komt</a>.</p></div>"""
 
 
 # --- seizoenspositie (griep en RSV): beschrijft eerdere seizoenen, voorspelt niets
@@ -1014,7 +1032,7 @@ def meter(fz):
         uitleg = f"{f0(fz['pct'])}% van een gemiddelde seizoenspiek"
     else:
         grenzen, maxv = [50, 80, 95], 100          # percentiel van alle rioolwatermetingen
-        uitleg = f"hoger dan {f0(fz['pct'])}% van alle metingen sinds september 2020, de coronagolven meegeteld"
+        uitleg = f"hoger dan {f0(fz['pct'])}% van alle {'weken' if GESTOPT else 'metingen'} sinds {datum_nl(dt.date.fromisoformat(R[NIVEAU_REEKS['covid']][0][0])).split(' ', 1)[1] if GESTOPT else 'september 2020'}, de coronagolven meegeteld"
     randen = [0, *grenzen, maxv]
     v = min(max(fz["pct"], 0), maxv)
     i = next(j for j in range(4) if v < randen[j + 1] or j == 3)
@@ -1074,17 +1092,18 @@ def duo_home():
     MON = stand("monsters")
     pos = round(G["v"] * MON["v"] / 100) if MON["d"] == G["d"] else None
     g_groot, g_ctx, g_cls = groei("griep_lab")
-    c_groot, c_ctx, c_cls = groei("riool")
+    CLB = stand("covid_lab")
+    c_groot, c_ctx, c_cls = groei("covid_lab" if GESTOPT else "riool")
     huisarts = f"Huisarts: <b>{f1(R['griep_pos3'][-1][1])}%</b> van de monsters positief op griep, gemiddeld over de laatste drie weken"
     g_oms = f"Positieve griepuitslagen uit laboratoria: <b>{f0(GL['v'])}</b> in {wk_nl(GL['d'])}"
-    c_oms = f"Coronavirus in het rioolwater, gemeten op {datum_nl(RI['d'])}"
+    c_oms = f"Positieve coronatesten uit laboratoria: <b>{f0(CLB['v'])}</b> in {wk_nl(CLB['d'])}" if GESTOPT else f"Coronavirus in het rioolwater, gemeten op {datum_nl(RI['d'])}"
     c_tweede = f"Huisarts: <b>{f1(R['covid_pos3'][-1][1])}%</b> van de monsters positief op covid, gemiddeld over de laatste drie weken"
     # dezelfde teksten als platte tekst voor de wekelijkse Bluesky-post (meld.py)
     kaal = lambda s: re.sub(r"<[^>]+>", "", s)
     SITE.mkdir(exist_ok=True)
     (SITE / "bluesky.json").write_text(json.dumps({
         "griep": {"week": str(GL["d"]), "groot": g_groot, "maat": "positieve labuitslagen", "context": g_ctx, "oms": kaal(g_oms), "tweede": kaal(huisarts)},
-        "covid": {"week": str(RI["d"]), "groot": c_groot, "maat": "virus in het rioolwater", "context": c_ctx, "oms": kaal(c_oms), "tweede": kaal(c_tweede)},
+        "covid": {"week": str(CLB["d"] if GESTOPT else RI["d"]), "groot": c_groot, "maat": "positieve labuitslagen" if GESTOPT else "virus in het rioolwater", "context": c_ctx, "oms": kaal(c_oms), "tweede": kaal(c_tweede)},
     }, ensure_ascii=False, indent=1))
     return '<div class="duo">' + duo_kaart(
         "griep", "Griep", "/griep/", g_groot, " t.o.v. vorige week", g_ctx, g_cls, g_oms, huisarts, "duo-griep") + duo_kaart(
@@ -1100,11 +1119,12 @@ def tegels_overig():
 
 grafieken_home = {
     "duo-griep": tot_nu(lijn_cfg([("Een jaar eerder", "griep_lab_vj", KLEUR["grijs"], "vj"), ("Dit jaar", "griep_lab", KLEUR["griep"])], "int", vanaf=EEN_JAAR)),
-    "duo-covid": tot_nu(lijn_cfg([("Een jaar eerder", "riool_vj", KLEUR["grijs"], "vj"), ("Dit jaar", "riool", KLEUR["covid"])], "dec", vanaf=EEN_JAAR)),
+    "duo-covid": tot_nu(lijn_cfg([("Een jaar eerder", "covid_lab_vj", KLEUR["grijs"], "vj"), ("Dit jaar", "covid_lab", KLEUR["covid"])], "int", vanaf=EEN_JAAR)) if GESTOPT else
+                 tot_nu(lijn_cfg([("Een jaar eerder", "riool_vj", KLEUR["grijs"], "vj"), ("Dit jaar", "riool", KLEUR["covid"])], "dec", vanaf=EEN_JAAR)),
     "h-samen": lijn_cfg([("Griep (3 weken)", "griep_pos3", KLEUR["griep"]), ("Covid (3 weken)", "covid_pos3", KLEUR["covid"])], PCT, vanaf=TWEE_JAAR),
     "h-covid-radar": lijn_cfg([("Positieve test", "radar_covid", KLEUR["covid"])], PCT, vanaf=TWEE_JAAR),
     "h-griep": seizoen_cfg("griep_pos", KLEUR["griep"], PCT),
-    "h-covid": lijn_cfg([("Rioolwater", "riool", KLEUR["covid"])], "dec", vanaf=TWEE_JAAR),
+    "h-covid": lijn_cfg([("Covid (3 weken)", "covid_pos3", KLEUR["covid"])], PCT, vanaf=TWEE_JAAR) if GESTOPT else lijn_cfg([("Rioolwater", "riool", KLEUR["covid"])], "dec", vanaf=TWEE_JAAR),
     "h-rsv": seizoen_cfg("rsv_pos", KLEUR["rsv"], PCT),
     "h-radar": lijn_cfg([("Infectieradar", "radar", KLEUR["ari"])], PCT, vanaf=TWEE_JAAR),
 }
@@ -1147,11 +1167,10 @@ inhoud_home = f"""<header>
 <h2><small>Covid</small>Hoeveel corona is er nu?</h2>
 <p>{covid_zin}</p>
 <div class="twee">
-{grafiek("h-covid", "Coronavirus in het rioolwater", "Virusdeeltjes per 100.000 inwoners, in biljoenen (10¹²), per dag, laatste twee jaar.", BRON_RIOOL, [("Rioolwater", KLEUR["covid"])])}
+{grafiek("h-covid", "Positieve coronamonsters bij huisartsen", "Percentage positieve monsters uit de huisartsenpeilstations, gemiddeld over drie weken, laatste twee jaar.", BRON_PEIL, [("Covid (3 weken)", KLEUR["covid"])]) if GESTOPT else grafiek("h-covid", "Coronavirus in het rioolwater", "Virusdeeltjes per 100.000 inwoners, in biljoenen (10¹²), per dag, laatste twee jaar.", BRON_RIOOL, [("Rioolwater", KLEUR["covid"])])}
 {grafiek("h-covid-radar", "Positieve coronatest bij Infectieradar", "Percentage deelnemers met een positieve zelftest of PCR-test, per week, laatste twee jaar.", BRON_RADAR_C, [("Positieve test", KLEUR["covid"])])}
 </div>
-<p>{kaart_zin}</p>
-{kaart_blok("h-kaart")}
+{STOP_ZIN if GESTOPT else f'<p>{kaart_zin}</p>' + kaart_blok("h-kaart")}
 <p><a href="/covid/">Alle covidcijfers →</a></p>
 </section>
 <section id="ook">
@@ -1179,7 +1198,7 @@ dataset_ld = {"@context": "https://schema.org", "@type": "Dataset", "name": "Inf
               "creator": {"@type": "Person", "name": "Erik Meijerink", "url": "https://erikmeijerink.nl"},
               "distribution": {"@type": "DataDownload", "encodingFormat": "application/json", "contentUrl": BASIS + "/data.json"}}
 schrijf("/", "Griep en corona in Nederland nu – actuele cijfers",
-        f"Hoeveel griep en corona is er nu in Nederland? Griep: {f1(G['v'])}% positieve monsters bij de huisarts. Covid: rioolwater, tests en huisartscijfers. Plus RSV en alle meldingsplichtige ziekten. Stand {wk_nl(STAND)}.",
+        f"Hoeveel griep en corona is er nu in Nederland? Griep: {f1(G['v'])}% positieve monsters bij de huisarts. Covid: {"huisarts-, lab- en Infectieradarcijfers" if GESTOPT else "rioolwater, tests en huisartscijfers"}. Plus RSV en alle meldingsplichtige ziekten. Stand {wk_nl(STAND)}.",
         inhoud_home, grafieken_home, "home", [dataset_ld])
 
 # ---- griep
@@ -1212,39 +1231,42 @@ schrijf("/griep/", f"Griep in Nederland nu – cijfers {wk_nl(G['d'])}",
 
 # ---- covid
 CL = stand("covid_lab")
+RIOOL_ARCHIEF = riool_archief() if GESTOPT else ""
 inhoud = f"""<header><h1>Corona in Nederland: hoeveel covid is er nu?</h1>
 <p class="lead">{covid_zin}</p>
-<p class="meta">Laatste meting: {datum_nl(RI['d'])}</p></header>
+<p class="meta">Laatste meting: {wk_nl(C['d']) if GESTOPT else datum_nl(RI['d'])}</p></header>
 {signalen_blok(FASES["covid"])}
 <div class="tegels">
-{tegel("Rioolwater", f0(RI['v']), "biljoen deeltjes per 100.000 op " + datum_nl(RI['d']) + " · " + verschil_pct(RI['v'], RI['vorig']).replace("de week ervoor", "een week eerder"), richting(RI['v'], RI['vorig'], RI['vorig'] * .005 if RI['vorig'] else 0), kleur=KLEUR['covid'])}
+{"" if GESTOPT else tegel("Rioolwater", f0(RI['v']), "biljoen deeltjes per 100.000 op " + datum_nl(RI['d']) + " · " + verschil_pct(RI['v'], RI['vorig']).replace("de week ervoor", "een week eerder"), richting(RI['v'], RI['vorig'], RI['vorig'] * .005 if RI['vorig'] else 0), kleur=KLEUR['covid'])}
 {tegel("Positieve monsters huisarts", f1(drie('covid')[0]) + "%", "gemiddeld over drie weken; drie weken eerder " + f1(drie('covid')[1]) + "%", richting(drie('covid')[0], drie('covid')[1], 1.0), kleur=KLEUR['covid'])}
 {tegel("Positieve test Infectieradar", f1(RC['v']) + "%", "van de deelnemers · " + wk_nl(RC['d']), richting(RC['v'], RC['vorig'], .05), kleur=KLEUR['covid'])}
 {tegel("Laboratoriumuitslagen", f0(CL['v']), "positieve coronatesten in " + wk_nl(CL['d']), "flat", kleur=KLEUR['covid'])}
 </div>
-<section id="kaart"><h2><small>Per regio</small>Waar groeit corona nu?</h2>
+{"" if GESTOPT else f"""<section id="kaart"><h2><small>Per regio</small>Waar groeit corona nu?</h2>
 <p>{kaart_zin}</p>
 {kaart_blok("covid-kaart")}
 {prov_tabel}
-</section>
+</section>"""}
 <section id="jaren"><h2><small>Vergelijken</small>Hoe staat corona ervoor ten opzichte van eerdere jaren?</h2>
 <p>{riool_jaren_zin()}</p>
-{grafiek("covid-seizoen", "Covid in het rioolwater: dit jaar naast eerdere jaren", "Gemiddeld aantal virusdeeltjes per 100.000 inwoners per week, in biljoenen (10¹²). Elke lijn loopt van begin oktober tot eind september, net als bij griep en RSV.", BRON_RIOOL, seizoen_leg(KLEUR['covid']))}
+{grafiek("covid-seizoen", "Covid bij de huisarts: dit jaar naast eerdere jaren", "Percentage positieve coronamonsters bij huisartsenpeilstations per week. Elke lijn loopt van week 40 tot week 39.", BRON_PEIL, seizoen_leg(KLEUR["covid"])) if GESTOPT else grafiek("covid-seizoen", "Covid in het rioolwater: dit jaar naast eerdere jaren", "Gemiddeld aantal virusdeeltjes per 100.000 inwoners per week, in biljoenen (10¹²). Elke lijn loopt van begin oktober tot eind september, net als bij griep en RSV.", BRON_RIOOL, seizoen_leg(KLEUR['covid']))}
 </section>
-{grafiek("covid-riool-jaar", "Coronavirus in het rioolwater, laatste twee jaar", "Gemiddeld aantal virusdeeltjes per 100.000 inwoners, in biljoenen (10¹²), per dag zoals het RIVM het berekent. Sinds juli 2025 meet het RIVM één keer per week bij ongeveer 40% van de rioolwaterzuiveringen.", BRON_RIOOL, [("Rioolwater", KLEUR['covid'])])}
-{grafiek("covid-riool", "Coronavirus in het rioolwater sinds 2020", "Dezelfde reeks vanaf het begin van de metingen in september 2020.", BRON_RIOOL, [("Rioolwater", KLEUR['covid'])])}
+{"" if GESTOPT else grafiek("covid-riool-jaar", "Coronavirus in het rioolwater, laatste twee jaar", "Gemiddeld aantal virusdeeltjes per 100.000 inwoners, in biljoenen (10¹²), per dag zoals het RIVM het berekent. Sinds juli 2025 meet het RIVM één keer per week bij ongeveer 40% van de rioolwaterzuiveringen.", BRON_RIOOL, [("Rioolwater", KLEUR['covid'])])}
+{"" if GESTOPT else grafiek("covid-riool", "Coronavirus in het rioolwater sinds 2020", "Dezelfde reeks vanaf het begin van de metingen in september 2020.", BRON_RIOOL, [("Rioolwater", KLEUR['covid'])])}
 {grafiek("covid-pos", "Aandeel positieve coronamonsters bij huisartsen", "Percentage van de monsters uit de huisartsenpeilstations dat positief testte op SARS-CoV-2. De dikke lijn is het gemiddelde over drie weken, de dunne lijn het weekcijfer.", BRON_PEIL, [("Gemiddelde over 3 weken", KLEUR['covid']), ("Per week (dun)", KLEUR['grijs'])])}
 {grafiek("covid-radar", "Infectieradar: deelnemers met een positieve coronatest", "Percentage van alle deelnemers die die week een vragenlijst invulden, met een positieve zelftest of PCR-test.", BRON_RADAR_C, [("Positieve test", KLEUR['covid'])])}
 {grafiek("covid-lab", "Positieve coronatesten uit laboratoria", "Aantal positieve testen op SARS-CoV-2 per week, uit laboratoria buiten de peilstations. Sinds het einde van het testbeleid wordt veel minder getest; vergelijk vooral recente weken met elkaar.", BRON_LAB, [("Covid", KLEUR['covid'])])}
+{RIOOL_ARCHIEF if GESTOPT else ""}
 {tabel_laatste([("Positief huisarts (%)", "covid_pos", f1), ("Infectieradar (%)", "radar_covid", f1), ("Lab-uitslagen", "covid_lab", f0)])}
 <section><h2>Meer weten over corona</h2><ul>
 <li><a href="https://www.rivm.nl/corona/actueel">RIVM: actuele cijfers over corona</a></li>
 <li><a href="https://www.rivm.nl/coronavirus-covid-19">RIVM: coronavirus COVID-19</a></li>
 <li><a href="https://www.infectieradar.nl/">Infectieradar</a> (meedoen en de wekelijkse uitkomsten)</li></ul>
 <p class="uitleg">Ziekenhuis- en IC-opnames publiceert het RIVM sinds april 2024 niet meer als open data; die staan hier daarom niet.</p></section>"""
-schrijf("/covid/", f"Corona in Nederland nu – rioolwater en tests {wk_nl(C['d'])}",
+schrijf("/covid/", f"Corona in Nederland nu – {'huisarts en tests' if GESTOPT else 'rioolwater en tests'} {wk_nl(C['d'])}",
+        f"Hoeveel corona is er nu? {f1(drie('covid')[0])}% van de monsters bij huisartsen testte positief op covid, gemiddeld over de drie weken tot en met {wk_nl(drie('covid')[2])}. Plus positieve tests bij Infectieradar en laboratoria, en het rioolwaterarchief 2020–2026." if GESTOPT else
         f"Hoeveel corona is er nu? Rioolwater: {f0(RI['v'])} biljoen virusdeeltjes per 100.000 inwoners op {datum_nl(RI['d'])}. Plus positieve tests bij huisartsen, Infectieradar en laboratoria.",
-        inhoud, {"covid-seizoen": seizoen_cfg("riool_week", KLEUR["covid"], "dec", 5), "covid-riool-jaar": lijn_cfg([("Rioolwater", "riool", KLEUR["covid"])], "dec", vanaf=TWEE_JAAR),
+        inhoud, {"covid-seizoen": seizoen_cfg("covid_pos", KLEUR["covid"], PCT, 5) if GESTOPT else seizoen_cfg("riool_week", KLEUR["covid"], "dec", 5), "covid-riool-jaar": lijn_cfg([("Rioolwater", "riool", KLEUR["covid"])], "dec", vanaf=TWEE_JAAR),
                  "covid-riool": lijn_cfg([("Rioolwater", "riool", KLEUR["covid"])], "dec"),
                  "covid-pos": lijn_cfg([("Covid (3 weken)", "covid_pos3", KLEUR["covid"]), ("Covid per week", "covid_pos", KLEUR["covid"], "dun")], PCT),
                  "covid-radar": lijn_cfg([("Positieve test", "radar_covid", KLEUR["covid"])], PCT),
@@ -1332,7 +1354,7 @@ for z in ziekten:
         zin = (f"{html.escape(z['kort'])} is niet meer meldingsplichtig, dus het RIVM telt geen meldingen meer. "
                f"In de jaren met meldplicht ({eerste}–{max(j)}) lag het hoogste aantal in {hoogste}: <b>{f0(j[hoogste])}</b> meldingen.")
         if z["kort"] == "COVID-19":
-            zin += ' De actuele cijfers over corona, zoals het rioolwater, staan op <a href="/covid/">de covidpagina</a>.'
+            zin += ' De actuele cijfers over corona staan op <a href="/covid/">de covidpagina</a>.'
     else:
         if j.get(JV):
             ver = (j[JL] - j[JV]) / j[JV] * 100
@@ -1367,7 +1389,7 @@ inhoud = f"""<header><h1>Over deze site</h1>
 <li><b>Luchtweginfecties per GGD-regio:</b> de wekelijkse regionale tabel van <a href="https://www.nivel.nl/nl/zorg-en-ziekte-in-cijfers/actuele-cijfers-ziekten-per-week">Nivel Zorgregistraties Eerste Lijn</a> (huisartsbezoek voor een acute luchtweginfectie per 100.000 inwoners). Grenzen van de GGD-regio's: CBS via PDOK.</li>
 <li><b>Huisartsenpeilstations, laboratoria en huisartsconsulten:</b> de Europese ademhalingsvirussurveillance <a href="https://erviss.org">ERVISS</a> van het <a href="https://www.ecdc.europa.eu/en/publications-data/european-respiratory-virus-surveillance-summary-erviss">ECDC</a>. Het RIVM en Nivel leveren daar elke week de Nederlandse cijfers aan. De bestanden staan op <a href="https://github.com/EU-ECDC/Respiratory_viruses_weekly_data">GitHub</a>.</li>
 <li><b>Infectieradar:</b> een wekelijkse vragenlijst van het RIVM waarin deelnemers hun klachten en testuitslagen melden. <a href="https://data.rivm.nl/data/covid-19/">RIVM open data</a>.</li>
-<li><b>Rioolwater:</b> het landelijk gemiddelde aantal coronavirusdeeltjes per 100.000 inwoners uit metingen bij rioolwaterzuiveringen. <a href="https://data.rivm.nl/data/covid-19/COVID-19_rioolwaterdata_landelijk.csv">RIVM open data</a>.</li>
+<li><b>Rioolwater:</b> het landelijk gemiddelde aantal coronavirusdeeltjes per 100.000 inwoners uit metingen bij rioolwaterzuiveringen. <a href="https://data.rivm.nl/data/covid-19/COVID-19_rioolwaterdata_landelijk.csv">RIVM open data</a>.{f' Het RIVM stopte hiermee op 1 januari 2027 (<a href="{STOP_URL}">aankondiging</a>); de metingen tot en met 2026 staan als archief op de covidpagina.' if GESTOPT else ''}</li>
 <li><b>Meldingsplichtige ziekten:</b> de jaartabel van het RIVM uit het meldsysteem Osiris-AIZ. <a href="{OVERZICHT}">RIVM, overzicht meldingen</a>.</li></ul></section>
 <section><h2>Wat de cijfers zeggen</h2><ul>
 <li><b>Positieve monsters:</b> huisartsen in de peilstations nemen bij een deel van hun patiënten met luchtwegklachten een monster af. Het percentage positief laat zien hoeveel van die klachten door griep, RSV of corona komen. Het gaat om tientallen monsters per week, dus kleine schommelingen zeggen weinig.</li>
@@ -1376,9 +1398,9 @@ inhoud = f"""<header><h1>Over deze site</h1>
 <li><b>Rioolwater</b> zegt iets over de hoeveelheid virus in de bevolking, niet over hoeveel mensen ziek zijn. Sinds juli 2025 meet het RIVM één keer per week bij ongeveer 40% van de zuiveringen.</li>
 <li><b>Meldingen</b> tellen alleen gevallen die een arts of laboratorium vaststelde en meldde. Wie niet naar de dokter gaat, telt niet mee.</li></ul></section>
 <section id="fase"><h2>Hoe het oordeel per ziekte werkt</h2><ul>
-<li><b>Signalen.</b> Griep: labuitslagen en huisartsmonsters. Covid: rioolwater, labuitslagen, huisartsmonsters en positieve tests bij Infectieradar. RSV: labuitslagen en huisartsmonsters.</li>
+<li><b>Signalen.</b> Griep: labuitslagen en huisartsmonsters. Covid: {"" if GESTOPT else "rioolwater, "}labuitslagen, huisartsmonsters en positieve tests bij Infectieradar. RSV: labuitslagen en huisartsmonsters.</li>
 <li><b>Richting per signaal.</b> De laatste drie weken tegenover de drie weken daarvoor (bij rioolwater: de laatste zeven dagen tegenover zeven dagen, drie weken eerder). Meer dan 15% erbij is stijgen, meer dan 13% eraf is dalen. Het verschil moet ook in absolute zin iets voorstellen: minstens 1 procentpunt bij huisartsmonsters, 0,1 procentpunt bij Infectieradar, gemiddeld 20 uitslagen per week bij laboratoria en 5 biljoen deeltjes bij rioolwater. Anders telt het als gelijk.</li>
-<li><b>Niveau.</b> Griep en RSV: de huidige stand als deel van de gemiddelde piek van eerdere seizoenen (onder 10% laag, tot 40% gemiddeld, tot 80% hoog, daarboven zeer hoog). Covid heeft geen vast seizoen: daar telt hoe de rioolwaterstand zich verhoudt tot alle metingen sinds 2020 (onder de helft laag, tot 80% gemiddeld, tot 95% hoog, daarboven zeer hoog).</li>
+<li><b>Niveau.</b> Griep en RSV: de huidige stand als deel van de gemiddelde piek van eerdere seizoenen (onder 10% laag, tot 40% gemiddeld, tot 80% hoog, daarboven zeer hoog). Covid heeft geen vast seizoen: daar telt hoe {"het aandeel positieve huisartsmonsters zich verhoudt tot alle weken" if GESTOPT else "de rioolwaterstand zich verhoudt tot alle metingen"} sinds 2020 (onder de helft laag, tot 80% gemiddeld, tot 95% hoog, daarboven zeer hoog).</li>
 <li><b>Oordeel.</b> Stijgt meer dan de helft van de signalen, dan is het oordeel stijgend (bij een laag niveau: begint op te lopen, bij een hoog niveau: hoog en stijgend). Daalt meer dan de helft, dan dalend. Anders bepaalt het niveau het oordeel: rustig, stabiel of hoog.</li>
 <li><b>Seizoenspositie.</b> Voor griep en RSV staat erbij wanneer eerdere seizoenen hetzelfde niveau bereikten en hoe lang het toen nog tot de piek duurde. Dat beschrijft het verleden en is geen voorspelling.</li></ul></section>
 <section><h2>Bijwerken</h2>
