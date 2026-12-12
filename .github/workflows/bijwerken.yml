@@ -25,10 +25,24 @@ jobs:
         with:
           python-version: "3.12"
 
+      # Een bron of Cloudflare hapert soms een uur. Dan blijft de vorige versie online en is de run toch groen;
+      # pas als het langer dan 12 uur niet lukt, faalt de run (en komt er een mail). Zie de laatste stap.
+      - name: Tijdstip van de laatste geslaagde update ophalen
+        uses: actions/cache/restore@v4
+        with:
+          path: gelukt.txt
+          key: gelukt-${{ github.run_id }}
+          restore-keys: gelukt-
+
       - name: Bronnen ophalen (ECDC en RIVM)
+        id: ophalen
+        continue-on-error: true
         run: python ophalen.py
 
       - name: Site bouwen en data controleren
+        id: bouwen
+        if: steps.ophalen.outcome == 'success'
+        continue-on-error: true
         run: |
           python build.py
           OUD=$(curl -sf "$SITE_URL/stand.txt" || echo geen)
@@ -37,14 +51,19 @@ jobs:
           if [ "$OUD" = "$NIEUW" ]; then echo "GEWIJZIGD=nee" >> "$GITHUB_ENV"; else echo "GEWIJZIGD=ja" >> "$GITHUB_ENV"; fi
 
       - name: Grafieken vooraf renderen (voor zoekmachines) en deelafbeeldingen maken
-        if: env.GEWIJZIGD == 'ja' || github.event_name != 'schedule'
+        id: prerender
+        if: steps.bouwen.outcome == 'success' && (env.GEWIJZIGD == 'ja' || github.event_name != 'schedule')
+        continue-on-error: true
+        timeout-minutes: 15
         run: |
           pip install playwright
           python -m playwright install --with-deps chromium
           python prerender.py
 
       - name: Live zetten op Cloudflare Pages
-        if: env.GEWIJZIGD == 'ja' || github.event_name != 'schedule'
+        id: deploy
+        if: steps.prerender.outcome == 'success'
+        continue-on-error: true
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -53,7 +72,7 @@ jobs:
           command: pages deploy site --project-name=${{ env.PROJECT }} --branch=main
 
       - name: Omslag melden op Bluesky
-        if: env.GEWIJZIGD == 'ja' || github.event_name == 'workflow_dispatch'
+        if: steps.deploy.outcome == 'success' && (env.GEWIJZIGD == 'ja' || github.event_name == 'workflow_dispatch')
         continue-on-error: true   # een mislukte melding mag de site niet tegenhouden
         env:
           BSKY_HANDLE: ${{ secrets.BSKY_HANDLE }}
@@ -61,13 +80,38 @@ jobs:
         run: python meld.py
 
       - name: Datastand opslaan in de repo
-        if: env.GEWIJZIGD == 'ja' || github.event_name == 'workflow_dispatch'
+        if: steps.deploy.outcome == 'success' && (env.GEWIJZIGD == 'ja' || github.event_name == 'workflow_dispatch')
         run: |
           cp site/stand.txt data/stand.txt
+          cp bron/meldingen.html data/meldingen.html   # reservekopie voor als rivm.nl niet bereikbaar is
           cp bron/riool.csv data/riool.csv   # archief: het RIVM stopte op 1 januari 2027 met rioolwatermetingen voor corona
           git config user.name "infectieziekten-bot"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add data/stand.txt data/fases.json data/gemeld.json data/riool.csv
+          git add data/stand.txt data/fases.json data/gemeld.json data/riool.csv data/meldingen.html
           git commit -m "Nieuwe cijfers $(date -u +%F)" || exit 0
           git pull --rebase -q   # een gelijktijdige run kan net eerder gepusht hebben
           git push
+
+      - name: Tijdstip van deze geslaagde update vastleggen
+        id: gelukt
+        if: steps.bouwen.outcome == 'success' && steps.prerender.outcome != 'failure' && steps.deploy.outcome != 'failure'
+        run: date +%s > gelukt.txt
+
+      - name: Tijdstip bewaren
+        if: steps.gelukt.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: gelukt.txt
+          key: gelukt-${{ github.run_id }}
+
+      - name: Alleen falen bij een aanhoudende storing
+        if: steps.gelukt.outcome != 'success'
+        run: |
+          VORIG=$(cat gelukt.txt 2>/dev/null || echo 0)
+          UREN=$(( ($(date +%s) - VORIG) / 3600 ))
+          echo "mislukt: ophalen=${{ steps.ophalen.outcome }} bouwen=${{ steps.bouwen.outcome }} renderen=${{ steps.prerender.outcome }} live=${{ steps.deploy.outcome }}"
+          if [ "$UREN" -ge 12 ]; then
+            echo "::error::Al $UREN uur geen geslaagde update. Zie de stappen hierboven."
+            exit 1
+          fi
+          echo "::warning::Storing, vorige versie blijft online. Laatste geslaagde update $UREN uur geleden; volgende run probeert opnieuw."

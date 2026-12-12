@@ -18,7 +18,8 @@ BESTANDEN = {
     "meldingen.html": "https://www.rivm.nl/meldingsplicht-infectieziekten/overzicht-meldingen",
 }
 # bronnen die zelden veranderen: bij een storing de kopie in data/ gebruiken in plaats van de run te laten falen
-RESERVE = {"rwzi_locaties.csv": pathlib.Path("data/rwzi_locaties.csv")}
+RESERVE = {"rwzi_locaties.csv": pathlib.Path("data/rwzi_locaties.csv"),
+           "meldingen.html": pathlib.Path("data/meldingen.html")}   # jaartabel; de workflow houdt de kopie bij
 # Het RIVM meet sinds 1 januari 2027 geen corona meer in het rioolwater. Daarna is de landelijke reeks een archief
 # (kopie in data/, die de workflow bijhoudt) en is het bestand per zuivering niet meer nodig.
 if dt.date.today() >= dt.date(2027, 1, 1):
@@ -29,7 +30,7 @@ for naam, url in BESTANDEN.items():
     for poging in range(3):   # een bron hapert soms even; dan wachten en opnieuw proberen
         try:
             req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (infectieziekten-dashboard)"})
-            data = urllib.request.urlopen(req, timeout=120).read()
+            data = urllib.request.urlopen(req, timeout=60).read()
             if len(data) < 1000:
                 raise ValueError(f"verdacht klein ({len(data)} bytes)")
             (BRON / naam).write_bytes(data)
