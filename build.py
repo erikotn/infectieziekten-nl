@@ -231,11 +231,18 @@ def laatste(reeks):
     return max(reeks) if reeks else None
 
 
+ACHTER = set()   # aanvullende bronnen die achterlopen
 for naam, reeks, max_oud in [("peilstations (ECDC)", sentinel, 35), ("laboratoria (ECDC)", lab, 35), ("huisartsen (ECDC)", huisarts, 35),
                              ("Infectieradar klachten", radar, 21), ("Infectieradar covidtests", radar_covid, 21)] + ([] if GESTOPT else [("rioolwater", riool, 21)]):
     if len(reeks) < 100:  # rioolwater: dagen, de rest: weken
         fout(f"{naam}: maar {len(reeks)} weken")
-    if (VANDAAG - laatste(reeks)).days > max_oud:
+    oud = (VANDAAG - laatste(reeks)).days
+    if naam.startswith("Infectieradar") and max_oud < oud <= 56:
+        # aanvullende bron: het RIVM slaat soms een week over. Dan niet de hele site tegenhouden,
+        # wel de reeks buiten het oordeel laten (zie SIGNALEN); pas na acht weken achterstand is het een fout.
+        print(f"let op: {naam}: laatste week {laatste(reeks)} is ouder dan {max_oud} dagen; telt niet mee in het oordeel", file=sys.stderr)
+        ACHTER.add(naam)
+    elif oud > max_oud:
         fout(f"{naam}: laatste week {laatste(reeks)} is ouder dan {max_oud} dagen")
 if not GESTOPT and len(zuiveringen) < 110:
     fout(f"rioolwaterkaart: maar {len(zuiveringen)} zuiveringen met metingen in de laatste vier weken")
@@ -863,7 +870,7 @@ def niveau(k, cutoff=None, seizoensgebonden=False):
 
 SIGNALEN = {
     "griep": [("Labuitslagen", "griep_lab", "week"), ("Huisartsmonsters", "griep_pos3", "glad")],
-    "covid": ([] if GESTOPT else [("Rioolwater", "riool", "dag")]) + [("Labuitslagen", "covid_lab", "week"), ("Huisartsmonsters", "covid_pos3", "glad"), ("Infectieradar-tests", "radar_covid", "pctweek")],
+    "covid": ([] if GESTOPT else [("Rioolwater", "riool", "dag")]) + [("Labuitslagen", "covid_lab", "week"), ("Huisartsmonsters", "covid_pos3", "glad")] + ([] if "Infectieradar covidtests" in ACHTER else [("Infectieradar-tests", "radar_covid", "pctweek")]),
     "rsv": [("Labuitslagen", "rsv_lab", "week"), ("Huisartsmonsters", "rsv_pos3", "glad")],
 }
 NIVEAU_REEKS = {"griep": "griep_pos3", "covid": "covid_pos3" if GESTOPT else "riool", "rsv": "rsv_pos3"}
