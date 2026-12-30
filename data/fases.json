@@ -304,5 +304,22 @@
    "cls": "up",
    "eens": "2 van de 2 signalen stijgen"
   }
+ },
+ "2026-W52": {
+  "griep": {
+   "fase": "Hoog en stijgend",
+   "cls": "up",
+   "eens": "2 van de 2 signalen stijgen"
+  },
+  "covid": {
+   "fase": "Hoog en stijgend",
+   "cls": "up",
+   "eens": "2 van de 3 signalen stijgen"
+  },
+  "rsv": {
+   "fase": "Stijgend",
+   "cls": "up",
+   "eens": "2 van de 2 signalen stijgen"
+  }
  }
 }
